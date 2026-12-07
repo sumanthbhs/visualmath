@@ -1030,6 +1030,27 @@ def analyse_leastsquares(matrix, b):
             f"no unique least-squares solution"
             + (f" (column {failed_at} of AᵀA carries no pivot)" if failed_at is not None else "")
         )
+        # What SURVIVES (exact input only — a float rank-deficiency is
+        # tolerance-blind, so abstain rather than report p/x+ from it): the
+        # projection p and residual e are unique; x+ = A+ b (SymPy's own
+        # pseudoinverse — independent of the JS engine's Gram-Schmidt removal
+        # of the null component) is the minimum-norm solution; Null(A) gives
+        # the full solution set x = x+ + t*n.
+        if exact:
+            _, a_piv = M.rref()
+            Mp = M.extract(list(range(m)), list(a_piv))  # pivot columns: full column rank
+            xp = (Mp.T * Mp).solve(Mp.T * bM)
+            p_d = simplify(Mp * xp)
+            e_d = simplify(bM - p_d)
+            x_plus = simplify(M.pinv() * bM)
+            null_basis = [[str(v) for v in vec] for vec in M.nullspace()]
+            result["p"] = [str(p_d[i, 0]) for i in range(m)]
+            result["residual"] = [str(e_d[i, 0]) for i in range(m)]
+            result["residualZero"] = bool(all(e_d[i, 0] == 0 for i in range(m)))
+            result["orthogonalityHolds"] = bool(all(simplify((M[:, j].T * e_d)[0, 0]) == 0 for j in range(n)))
+            result["xMinNorm"] = [str(x_plus[i, 0]) for i in range(n)]
+            result["nullBasis"] = null_basis
+            result["minNormGivesP"] = bool(simplify(M * x_plus - p_d) == sp.zeros(m, 1))
         return result
 
     xhat = simplify(ATA.solve(ATb))
