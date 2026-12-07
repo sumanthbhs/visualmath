@@ -302,6 +302,154 @@ def analyse_lineartransform(matrix):
     }
 
 
+# --- Phase C1: n x n (n = 4, 5) eigen / spectral helpers -------------------------
+# analyse_eigen / analyse_spectral delegate here for 4x4 and 5x5. NO eigenvects() on
+# a big matrix (slow, and the documented float trap): the characteristic polynomial is
+# factored over Q (exact), each irreducible factor f of multiplicity m contributes
+#   - its real roots (Poly.count_roots(), exact Sturm count) -> complex iff fewer than deg f,
+#   - geometric multiplicity nullity(f(M)) / deg f (conjugate roots share it),
+# so alg/geom/real-ness/diagonalizability are all decided EXACTLY for rational input.
+# Decimal input is nsimplify'd by parse_matrix to a rational reading; the answer is then
+# labelled 'numeric' (never promoted), the same honesty rule as the 2x2/3x3 float branches.
+_EIG_LAM = Symbol("lam")
+
+
+def _eig_nxn_factors(M):
+    """[(f_poly, mult, rational_root_or_None, real_root_count)] for the char poly of M."""
+    cp = M.charpoly(_EIG_LAM).as_expr()
+    _, facs = sp.factor_list(cp, _EIG_LAM)
+    out = []
+    for f, mult in facs:
+        pf = sp.Poly(f, _EIG_LAM)
+        deg = pf.degree()
+        root = None
+        if deg == 1:
+            a, b = pf.all_coeffs()
+            root = -b / a
+        out.append((pf, int(mult), root, int(pf.count_roots())))
+    out.sort(key=lambda t: (t[0].degree(), str(t[0].as_expr())))
+    return cp, out
+
+
+def _eig_nxn_geom(M, pf):
+    """Geometric multiplicity of EACH root of the irreducible factor pf: nullity(f(M)) / deg f."""
+    n = M.rows
+    fM = zeros(n, n)
+    P = eye(n)
+    coeffs = list(reversed(pf.all_coeffs()))
+    for c in coeffs:
+        fM += c * P
+        P = P * M
+    nullity = n - fM.rank()
+    return nullity // pf.degree()
+
+
+def _eig_nxn_label(pf, root):
+    if root is not None:
+        return [str(root)]
+    if pf.degree() == 2:
+        return [str(r) for r in sp.roots(pf.as_expr(), _EIG_LAM, multiple=True)]
+    return [str(r) for r in pf.all_roots()]  # CRootOf — exact, unevaluated
+
+
+def _eigen_nxn(M, exact):
+    n = M.rows
+    try:
+        cp, facs = _eig_nxn_factors(M)
+    except Exception as e:
+        return {"provenance": "unknown", "note": f"characteristic polynomial factoring failed: {e}"}
+    evals, algs, geoms = [], [], []
+    complex_any = defective = repeated = False
+    for pf, mult, root, nreal in facs:
+        deg = pf.degree()
+        geom = _eig_nxn_geom(M, pf)
+        labels = _eig_nxn_label(pf, root)
+        if nreal < deg:
+            complex_any = True
+        # a complex-root factor has no real eigenvector: its real-eigenspace count is moot
+        for lab in labels:
+            evals.append(lab)
+            algs.append(mult)
+            geoms.append(geom)
+        if mult > 1:
+            repeated = True
+        if geom < mult:
+            defective = True
+    kind = "complex" if complex_any else "defective" if defective else "repeated" if repeated else "distinct"
+    return {
+        "provenance": provenance_for(exact),
+        "dim": n,
+        "kind": kind,
+        "eigenvalues": evals,
+        "algebraic_mults": algs,
+        "geometric_mults": geoms,
+        "charpoly": str(cp),
+        "diagonalizableOverR": kind in ("distinct", "repeated"),
+        "note": f"{n}×{n}: characteristic polynomial factored over Q; multiplicities, realness and diagonalizability exact for rational input",
+    }
+
+
+def _spectral_nxn(M, exact):
+    n = M.rows
+    is_symmetric = simplify(M - M.T) == zeros(n, n)
+    base = _eigen_nxn(M, exact)
+    if base["provenance"] == "unknown":
+        return base
+    out = {
+        "provenance": base["provenance"], "dim": n, "isSymmetric": bool(is_symmetric),
+        "kind": base["kind"], "eigenvalues": base["eigenvalues"],
+        "allEigenvaluesReal": base["kind"] != "complex", "charpoly": base["charpoly"],
+    }
+    if not exact:
+        out.update({"spectralTheoremHolds": None, "note": "decimal input — read as a nearby rational; treat as approximate, not certified"})
+        return out
+    if base["kind"] == "complex":
+        out.update({"fullEigenbasis": False, "spectralTheoremHolds": False,
+                    "reason": "Eigenvalues are complex — no real orthogonal diagonalization is possible."
+                    + (" (This cannot happen for a genuinely symmetric matrix.)" if is_symmetric else "")})
+        return out
+    if base["kind"] == "defective":
+        out.update({"fullEigenbasis": False, "spectralTheoremHolds": False,
+                    "reason": "some eigenvalue has geometric < algebraic multiplicity (DEFECTIVE) — no eigenbasis exists."})
+        return out
+    if not is_symmetric:
+        out.update({"fullEigenbasis": True, "spectralTheoremHolds": False,
+                    "reason": "A is not symmetric, and A = QDQᵀ with Q orthogonal forces Aᵀ = A."})
+        return out
+    # symmetric, real, full eigenbasis. Exact orthogonal diagonalization only when every eigenvalue is rational.
+    try:
+        _, facs = _eig_nxn_factors(M)
+    except Exception as e:
+        out.update({"provenance": "unknown", "note": f"factoring failed: {e}"})
+        return out
+    if not all(root is not None for _, _, root, _ in facs):
+        out.update({"provenance": "numeric", "fullEigenbasis": True, "spectralTheoremHolds": None,
+                    "note": "irrational eigenvalues — exact Q construction abstained; verify numerically instead"})
+        return out
+    us, lams = [], []
+    for pf, mult, root, _ in facs:
+        basis = (M - root * eye(n)).nullspace()
+        gs = []
+        for v in basis:
+            u = v
+            for uj in gs:
+                u = u - (v.dot(uj) / uj.dot(uj)) * uj
+            gs.append(u)
+        for u in gs:
+            us.append(u)
+            lams.append(root)
+    orth = all(us[i].dot(us[j]) == 0 for i in range(len(us)) for j in range(i + 1, len(us)))
+    recon = zeros(n, n)
+    for u, lam in zip(us, lams):
+        recon += lam * u * u.T / u.dot(u)
+    ok = bool(len(us) == n and orth and recon == M)
+    out.update({"fullEigenbasis": len(us) == n, "crossEigenvalueOrthogonal": bool(orth),
+                "reconstructs": bool(recon == M), "spectralTheoremHolds": ok,
+                "gramSchmidtUsed": any(m > 1 for _, m, _, _ in facs),
+                "note": f"{n}×{n}: exact eigenspaces, exact Gram-Schmidt, A = Σ λᵢuᵢuᵢᵀ/‖uᵢ‖² checked in exact arithmetic"})
+    return out
+
+
 def analyse_eigen(matrix):
     """2×2 or 3×3 real matrix: eigenvalue/eigenvector/diagonalizability analysis via
     SymPy's own Matrix.eigenvals()/.eigenvects()/.is_diagonalizable() — an
@@ -331,8 +479,10 @@ def analyse_eigen(matrix):
     kind, eigenvalues (as strings), algebraic/geometric multiplicities.
     """
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3):
-        return {"provenance": "unknown", "note": "analyse_eigen expects a 2×2 or 3×3 square matrix"}
+    if not M.is_square or M.rows not in (2, 3, 4, 5):
+        return {"provenance": "unknown", "note": "analyse_eigen expects a square matrix from 2×2 to 5×5"}
+    if M.rows >= 4:
+        return _eigen_nxn(M, exact)
 
     # ── 3×3 branch ──────────────────────────────────────────────────────────
     if M.rows == 3:
@@ -486,7 +636,7 @@ def analyse_eigen(matrix):
         ),
     }
 def analyse_determinants(matrix):
-    """Square matrix (2×2 or 3×3): determinant via SymPy's own Matrix.det() — an
+    """Square matrix (2×2 up to 5×5): determinant via SymPy's own Matrix.det() — an
     INDEPENDENT implementation from the JS engine's cofactor-expansion code
     (determinantsEngine.js), used as this module's symbolic second opinion, not
     a re-derivation. Also cross-checks a cofactor expansion along row 0 built
@@ -503,8 +653,8 @@ def analyse_determinants(matrix):
     discriminant has. This function never abstains to 'unknown' except on a
     non-square or unsupported-size matrix."""
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3):
-        return {"provenance": "unknown", "note": "analyse_determinants expects a 2×2 or 3×3 square matrix"}
+    if not M.is_square or M.rows not in (2, 3, 4, 5):
+        return {"provenance": "unknown", "note": "analyse_determinants expects a square matrix, 2×2 up to 5×5"}
     n = M.rows
     det = simplify(M.det())
 
@@ -555,7 +705,7 @@ def analyse_determinants(matrix):
 
 
 def analyse_inverses(matrix, b=None):
-    """Square matrix (2×2 or 3×3): invertibility verdict + A⁻¹ via SymPy's own
+    """Square matrix (2×2 up to 5×5): invertibility verdict + A⁻¹ via SymPy's own
     Matrix.inv() — an INDEPENDENT implementation from the JS engine's two paths
     (inversesEngine.js's adjugate division and its rrefEngine-shared Gauss-Jordan
     sweep on [A|I]), used as this module's symbolic second opinion. Cross-checks,
@@ -582,8 +732,8 @@ def analyse_inverses(matrix, b=None):
     rank-deficient there. Both sides stay 'numeric' and the UI surfaces the
     disagreement instead of hiding it (mirrors the rowreduce nsimplify trap)."""
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3):
-        return {"provenance": "unknown", "note": "analyse_inverses expects a 2×2 or 3×3 square matrix"}
+    if not M.is_square or M.rows not in (2, 3, 4, 5):
+        return {"provenance": "unknown", "note": "analyse_inverses expects a square matrix, 2×2 up to 5×5"}
     n = M.rows
     det = simplify(M.det())
     rank = M.rank()
@@ -1120,8 +1270,10 @@ def analyse_spectral(matrix):
     conclusion (spectralTheoremHolds) is FALSE, since 'no real eigenbasis
     exists at all' is itself an exact fact for rational input."""
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3):
-        return {"provenance": "unknown", "note": "analyse_spectral expects a 2×2 or 3×3 square matrix"}
+    if not M.is_square or M.rows not in (2, 3, 4, 5):
+        return {"provenance": "unknown", "note": "analyse_spectral expects a square matrix from 2×2 to 5×5"}
+    if M.rows >= 4:
+        return _spectral_nxn(M, exact)
     n = M.rows
     is_symmetric = simplify(M - M.T) == zeros(n, n)
 
@@ -1817,8 +1969,8 @@ def analyse_factorizations(matrix, mode):
     'unknown' is reserved for malformed/unsupported shapes.
     """
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3):
-        return {"provenance": "unknown", "note": "analyse_factorizations expects a 2×2 or 3×3 square matrix"}
+    if not M.is_square or M.rows not in (2, 3, 4, 5):
+        return {"provenance": "unknown", "note": "analyse_factorizations expects an n×n square matrix, n = 2..5"}
     n = M.rows
 
     if mode == "lu":
