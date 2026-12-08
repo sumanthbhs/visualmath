@@ -1917,7 +1917,9 @@ def analyse_quadraticforms(matrix):
 
 
 def analyse_factorizations(matrix, mode):
-    """2×2 or 3×3 real SQUARE matrix A. mode: 'lu' or 'qr' — one payload, two
+    """LU: n×n real SQUARE matrix A (n = 2..5). QR: m×n real matrix, 1 <= n <= m <= 5
+    (REDUCED QR: Q is m×n with orthonormal columns, R is n×n upper-triangular).
+    mode: 'lu' or 'qr' — one payload, two
     independent factorizations behind the JS module's own mode toggle (same
     two-branch shape as inverses' Gauss-Jordan/Cramer split).
 
@@ -1969,9 +1971,14 @@ def analyse_factorizations(matrix, mode):
     'unknown' is reserved for malformed/unsupported shapes.
     """
     M, exact = parse_matrix(matrix)
-    if not M.is_square or M.rows not in (2, 3, 4, 5):
+    if mode == "qr":
+        # Reduced QR of an m×n matrix, 1 <= n <= m <= 5: Q is m×n, R is n×n.
+        if not (1 <= M.cols <= M.rows <= 5):
+            return {"provenance": "unknown", "note": "analyse_factorizations QR expects an m×n matrix with 1 <= n <= m <= 5"}
+    elif not M.is_square or M.rows not in (2, 3, 4, 5):
         return {"provenance": "unknown", "note": "analyse_factorizations expects an n×n square matrix, n = 2..5"}
-    n = M.rows
+    m_rows = M.rows
+    n = M.cols
 
     if mode == "lu":
         minors = [M[:k, :k].det() for k in range(1, n)]
@@ -2017,7 +2024,7 @@ def analyse_factorizations(matrix, mode):
         cols = [M.col(k) for k in range(n)]
 
         def dot(a, b):
-            return sum(a[i] * b[i] for i in range(n))
+            return sum(a[i] * b[i] for i in range(m_rows))
 
         us = []
         norms_sq = []
@@ -2037,6 +2044,7 @@ def analyse_factorizations(matrix, mode):
         if dependent_at is not None:
             return {
                 "kind": "qr",
+                "m": m_rows,
                 "n": n,
                 "provenance": provenance_for(exact),
                 "qrExists": False,
@@ -2044,7 +2052,7 @@ def analyse_factorizations(matrix, mode):
                 "reason": (
                     f"column {dependent_at + 1} lies in the span of the previous columns — "
                     f"Gram-Schmidt's own projection subtracts it away to the zero vector, so no "
-                    f"orthonormal basis (and hence no QR with an invertible R) exists for these columns."
+                    f"set of n orthonormal columns (and hence no reduced QR with an invertible R) exists for these columns."
                 ),
             }
 
@@ -2062,10 +2070,11 @@ def analyse_factorizations(matrix, mode):
 
         return {
             "kind": "qr",
+            "m": m_rows,
             "n": n,
             "provenance": provenance,
             "qrExists": True,
-            "Q": [[str(Qm[i, j]) for j in range(n)] for i in range(n)],
+            "Q": [[str(Qm[i, j]) for j in range(n)] for i in range(m_rows)],
             "R": [[str(R[i, j]) for j in range(n)] for i in range(n)],
             "qOrthonormal": bool(q_orthonormal),
             "reconstructs": bool(reconstructs),
