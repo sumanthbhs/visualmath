@@ -1,0 +1,11 @@
+{
+  "pyodide": "314.0.2",
+  "requested": [
+    "sympy==1.14.0",
+    "mpmath==1.3.0"
+  ],
+  "files": [
+    "sympy-1.14.0-py3-none-any.whl",
+    "mpmath-1.3.0-py3-none-any.whl"
+  ]
+}
