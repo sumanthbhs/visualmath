@@ -1,0 +1,1 @@
+var e=e=>typeof e==`number`&&Number.isFinite(e);function t(t,n,r){let i=t(n,r);return e(i)?[1,i]:null}function n(e,n={}){return{fn:(n,r)=>t(e,n,r)??[NaN,NaN],nx:n.nx??22,ny:n.ny??14,normalize:!0,heads:!1,legend:!1,maxLen:n.len??14,color:n.color??`rgba(155,170,184,0.55)`}}function r(e,n,r,i){let a=t(e,n,r);return a?[[n-i,r-i*a[1]],[n+i,r+i*a[1]]]:null}export{r as n,n as t};
